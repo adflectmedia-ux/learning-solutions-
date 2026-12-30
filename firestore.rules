@@ -1,0 +1,142 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Hardened Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerifiedEmail() && request.auth.token.email == 'mirzamudassir28@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isVerifiedEmail() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidEmail(val) {
+      return val is string &&
+        val.size() >= 5 &&
+        val.size() <= 120 &&
+        val.matches('^[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    function isValidPhone(val) {
+      return val is string &&
+        val.size() >= 7 &&
+        val.size() <= 20 &&
+        val.matches('^[0-9+\\-\\s()]{7,20}$');
+    }
+
+    function isValidEnquiryStatus(val) {
+      return val is string && val in ['new', 'contacted', 'enrolled', 'archived'];
+    }
+
+    // Validation blueprint synced with firebase-blueprint.json
+    function isValidEnquiry(data) {
+      return data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
+        isValidPhone(data.phone) &&
+        isValidEmail(data.email) &&
+        data.interestedCourse is string && data.interestedCourse.size() >= 2 && data.interestedCourse.size() <= 100 &&
+        data.message is string && data.message.size() <= 1000 &&
+        isValidEnquiryStatus(data.status) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        (!('adminNotes' in data) || (data.adminNotes is string && data.adminNotes.size() <= 1000));
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['email', 'role', 'addedBy', 'createdAt']) &&
+        data.keys().hasOnly(['email', 'role', 'addedBy', 'createdAt']) &&
+        isValidEmail(data.email) &&
+        data.role is string && data.role == 'admin' &&
+        isValidId(data.addedBy) &&
+        data.createdAt is timestamp;
+    }
+
+    // --- Enquiries Collection (PII isolated to verified admins) ---
+    match /enquiries/{enquiryId} {
+      // Single-document read restricted to verified admins
+      allow get: if isValidId(enquiryId) && isAdmin();
+
+      // List queries restricted strictly to verified admins
+      allow list: if isAdmin();
+
+      // Public lead submission: strict allowlist, server timestamps, forced initial 'new' status
+      allow create: if isValidId(enquiryId) &&
+        incoming().keys().hasAll(['name', 'phone', 'email', 'interestedCourse', 'message', 'status', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['name', 'phone', 'email', 'interestedCourse', 'message', 'status', 'createdAt', 'updatedAt']) &&
+        isValidEnquiry(incoming()) &&
+        incoming().status == 'new' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      // Admin updates only: validation helper wraps entire update, immutable contact & creation fields
+      allow update: if isValidEnquiry(incoming()) &&
+        isValidId(enquiryId) &&
+        isAdmin() &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().name == existing().name &&
+        incoming().phone == existing().phone &&
+        incoming().email == existing().email &&
+        incoming().interestedCourse == existing().interestedCourse &&
+        incoming().message == existing().message &&
+        incoming().updatedAt == request.time &&
+        (
+          (incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNotes', 'updatedAt'])) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['adminNotes', 'updatedAt']))
+        );
+
+      // Admin deletion only
+      allow delete: if isValidId(enquiryId) && isAdmin();
+    }
+
+    // --- Admins Collection (RBAC Source of Truth) ---
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isValidId(adminUid) &&
+        isBootstrapAdmin() &&
+        isValidAdminUser(incoming()) &&
+        incoming().addedBy == request.auth.uid &&
+        incoming().createdAt == request.time;
+
+      allow update: if isValidAdminUser(incoming()) &&
+        isValidId(adminUid) &&
+        isBootstrapAdmin() &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().addedBy == existing().addedBy &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'role']);
+
+      allow delete: if isValidId(adminUid) && isBootstrapAdmin();
+    }
+  }
+}

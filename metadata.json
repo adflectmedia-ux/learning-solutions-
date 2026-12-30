@@ -1,0 +1,6 @@
+{
+  "name": "ADFLECT Learning Solutions",
+  "description": "Industry-oriented learning programs and real-world business solutions. Master AI, web development, digital marketing, and entrepreneurship through live projects.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
